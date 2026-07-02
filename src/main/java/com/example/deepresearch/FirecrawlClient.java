@@ -12,7 +12,10 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Firecrawl 搜索客户端，对应原项目中的 FirecrawlApp.search。
+ * Firecrawl 搜索客户端。
+ *
+ * <p>Firecrawl 的 search 接口可以同时完成“搜索网页”和“抓取网页正文”，
+ * 这里统一请求 Markdown 格式，方便后续直接交给大模型处理。</p>
  */
 public final class FirecrawlClient {
     private final AppConfig config;
@@ -27,6 +30,7 @@ public final class FirecrawlClient {
     }
 
     public List<SearchItem> search(String query) throws Exception {
+        // 请求体尽量保持小而明确：只查 web，并要求返回 Markdown。
         ObjectNode body = mapper.createObjectNode();
         body.put("query", query);
         body.put("limit", config.firecrawlSearchLimit());
@@ -48,6 +52,7 @@ public final class FirecrawlClient {
 
         HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
+            // 保留响应体，调试 API Key、额度、限流问题时会很有用。
             throw new IllegalStateException("Firecrawl HTTP " + response.statusCode() + ": " + response.body());
         }
 
@@ -59,6 +64,7 @@ public final class FirecrawlClient {
     }
 
     private URI searchEndpoint() {
+        // 允许用户把 FIRECRAWL_BASE_URL 配成根地址，也允许直接配到 /search。
         String base = config.firecrawlBaseUrl().toString();
         if (base.endsWith("/search")) {
             return URI.create(base);
@@ -70,7 +76,7 @@ public final class FirecrawlClient {
         List<SearchItem> items = new ArrayList<>();
         JsonNode data = root.path("data");
 
-        // 兼容旧版 SDK 返回 data: [...] 和新版 v2 返回 data.web: [...] 两种形态。
+        // 兼容 data: [...] 和 data.web: [...] 两种返回形态，降低 API 版本差异带来的心智负担。
         if (data.isArray()) {
             appendItems(items, data);
         } else {
@@ -88,6 +94,7 @@ public final class FirecrawlClient {
             String title = node.path("title").asText("");
             String markdown = node.path("markdown").asText("");
             if (markdown.isBlank()) {
+                // 没拿到正文时，用标题和摘要兜底，至少让模型知道这个结果的大概内容。
                 markdown = title + "\n\n" + node.path("description").asText("");
             }
             items.add(new SearchItem(url, title, markdown));

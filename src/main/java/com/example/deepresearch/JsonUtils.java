@@ -8,7 +8,10 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * LLM 输出经常带 ```json 代码块，这里统一做宽松解析。
+ * JSON 工具。
+ *
+ * <p>模型有时会把 JSON 包在 Markdown 代码块里，甚至在 JSON 前后加解释文本。
+ * 这里做宽松解析，只取输出中的第一个完整 JSON 对象。</p>
  */
 public final class JsonUtils {
     private static final ObjectMapper MAPPER = new ObjectMapper().registerModule(new JavaTimeModule());
@@ -21,6 +24,7 @@ public final class JsonUtils {
     }
 
     public static JsonNode parseObjectFromText(String text) {
+        // 先从自由文本里切出 JSON，再交给 Jackson 做严格解析。
         String json = extractFirstObject(text);
         try {
             return MAPPER.readTree(json);
@@ -30,6 +34,7 @@ public final class JsonUtils {
     }
 
     public static List<String> stringArray(JsonNode node) {
+        // 统一把 JSON 数组转换成非空字符串列表。
         List<String> values = new ArrayList<>();
         if (!node.isArray()) {
             return values;
@@ -46,6 +51,7 @@ public final class JsonUtils {
     private static String extractFirstObject(String text) {
         String cleaned = text == null ? "" : text.trim();
         if (cleaned.startsWith("```")) {
+            // 去掉最外层 ```json ... ```，保留里面的正文。
             cleaned = cleaned.replaceFirst("^```[a-zA-Z]*\\s*", "");
             cleaned = cleaned.replaceFirst("\\s*```$", "");
         }
@@ -58,6 +64,7 @@ public final class JsonUtils {
         boolean inString = false;
         boolean escaped = false;
         int depth = 0;
+        // 逐字符扫描，避免字符串里的 } 被误判成 JSON 结束。
         for (int i = start; i < cleaned.length(); i++) {
             char c = cleaned.charAt(i);
             if (escaped) {

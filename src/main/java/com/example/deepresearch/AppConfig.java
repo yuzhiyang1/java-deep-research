@@ -5,7 +5,10 @@ import java.time.Duration;
 import java.util.Optional;
 
 /**
- * 集中读取环境变量，避免业务代码里到处散落 System.getenv。
+ * 应用运行配置。
+ *
+ * <p>这里统一读取环境变量，业务代码只依赖 AppConfig，避免到处散落
+ * System.getenv 和默认值判断。</p>
  */
 public record AppConfig(
         String openAiKey,
@@ -19,14 +22,16 @@ public record AppConfig(
         Duration requestTimeout
 ) {
     public static AppConfig fromEnv() {
+        // 模型接口配置：支持 OpenAI，也支持 OpenAI-compatible 服务。
         String openAiKey = env("OPENAI_KEY", "");
         String openAiEndpoint = env("OPENAI_ENDPOINT", "https://api.openai.com/v1");
 
-        // 兼容原项目的 CUSTOM_MODEL，也支持更直观的 OPENAI_MODEL。
+        // CUSTOM_MODEL 方便兼容已有环境；OPENAI_MODEL 更适合这个 Java 示例直接使用。
         String openAiModel = Optional.ofNullable(System.getenv("CUSTOM_MODEL"))
                 .filter(value -> !value.isBlank())
                 .orElse(env("OPENAI_MODEL", "gpt-4o-mini"));
 
+        // 搜索和网页抓取配置：Firecrawl 负责把搜索结果转换成 Markdown。
         String firecrawlKey = env("FIRECRAWL_KEY", "");
         String firecrawlBaseUrl = env("FIRECRAWL_BASE_URL", "https://api.firecrawl.dev/v2");
 
@@ -44,6 +49,7 @@ public record AppConfig(
     }
 
     public void requireRuntimeKeys() {
+        // 启动时尽早失败，避免跑到一半才发现缺少密钥。
         if (openAiKey.isBlank()) {
             throw new IllegalStateException("缺少 OPENAI_KEY，请先在环境变量里配置模型 API Key。");
         }

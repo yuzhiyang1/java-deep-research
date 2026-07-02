@@ -13,7 +13,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
 
 /**
- * 核心研究流程，对应原项目 src/deep-research.ts。
+ * Deep Research 核心流程。
+ *
+ * <p>这个服务负责把一个大问题拆成搜索 query，调用 Firecrawl 获取网页内容，
+ * 再让大模型提炼 learnings 和下一轮研究方向。depth 控制递归层数，
+ * breadth 控制每一层的搜索广度。</p>
  */
 public final class DeepResearchService implements AutoCloseable {
     private final AppConfig config;
@@ -39,6 +43,7 @@ public final class DeepResearchService implements AutoCloseable {
     }
 
     public List<String> generateFeedback(String query, int numQuestions) {
+        // 开场追问用于补齐用户意图，尤其适合报告类任务。
         String prompt = """
                 Given the following query from the user, ask follow-up questions to clarify the research direction.
                 Return no more than %d questions.
@@ -55,6 +60,7 @@ public final class DeepResearchService implements AutoCloseable {
     }
 
     public ResearchResult deepResearch(String query, int breadth, int depth) {
+        // 对外入口不暴露历史 learnings / urls，首次调用从空列表开始。
         return deepResearch(query, breadth, depth, List.of(), List.of());
     }
 
@@ -65,9 +71,11 @@ public final class DeepResearchService implements AutoCloseable {
             List<String> learnings,
             List<String> visitedUrls
     ) {
+        // 1. 先让模型把当前研究目标拆成多个搜索 query。
         List<SerpQuery> serpQueries = generateSerpQueries(query, breadth, learnings);
         System.out.printf("生成 %d 个搜索 query：%s%n", serpQueries.size(), serpQueries);
 
+        // 2. 同一层的 query 可以并行处理，提升整体速度。
         List<CompletableFuture<ResearchResult>> futures = serpQueries.stream()
                 .map(serpQuery -> CompletableFuture.supplyAsync(
                         () -> runSingleQuery(serpQuery, breadth, depth, learnings, visitedUrls),
@@ -75,6 +83,7 @@ public final class DeepResearchService implements AutoCloseable {
                 ))
                 .toList();
 
+        // 3. 每条分支可能继续递归，最终把所有分支结果去重合并。
         List<String> mergedLearnings = new ArrayList<>();
         List<String> mergedUrls = new ArrayList<>();
         for (CompletableFuture<ResearchResult> future : futures) {
@@ -93,6 +102,7 @@ public final class DeepResearchService implements AutoCloseable {
             List<String> previousUrls
     ) {
         try {
+            // 当前分支：搜索网页 -> 提炼信息 -> 视 depth 决定是否继续深入。
             List<SearchItem> searchItems = searchWithLimit(serpQuery.query());
             List<String> newUrls = searchItems.stream()
                     .map(SearchItem::url)
@@ -107,6 +117,7 @@ public final class DeepResearchService implements AutoCloseable {
             List<String> allUrls = concat(previousUrls, newUrls);
 
             if (newDepth > 0) {
+                // 下一轮不再重复原始问题，而是沿着当前 query 的研究目标和新问题继续深入。
                 String nextQuery = """
                         Previous research goal: %s
 
@@ -120,12 +131,14 @@ public final class DeepResearchService implements AutoCloseable {
 
             return new ResearchResult(allLearnings, allUrls);
         } catch (Exception e) {
+            // 单个 query 失败不让整个研究中断，其他分支仍然可以给出结果。
             System.err.printf("搜索失败：%s%n原因：%s%n", serpQuery.query(), e.getMessage());
             return new ResearchResult(List.of(), List.of());
         }
     }
 
     private List<SearchItem> searchWithLimit(String query) throws Exception {
+        // Firecrawl 是外部服务，用 Semaphore 控制并发，避免触发限流。
         firecrawlSemaphore.acquire();
         try {
             return firecrawlClient.search(query);
@@ -135,6 +148,7 @@ public final class DeepResearchService implements AutoCloseable {
     }
 
     private List<SerpQuery> generateSerpQueries(String query, int numQueries, List<String> learnings) {
+        // 如果已经有上一轮发现，就让模型基于已有信息生成更具体的搜索词。
         String previousLearningText = learnings.isEmpty()
                 ? ""
                 : "Here are learnings from previous research. Use them to generate more specific queries:\n"
@@ -159,6 +173,7 @@ public final class DeepResearchService implements AutoCloseable {
 
         JsonNode json = llmClient.generateJson(systemPrompt(), trimPrompt(prompt, config.promptCharLimit()));
         List<SerpQuery> queries = new ArrayList<>();
+        // 模型输出必须经过解析和过滤，避免空 query 进入搜索环节。
         for (JsonNode item : json.path("queries")) {
             String q = item.path("query").asText("");
             String goal = item.path("researchGoal").asText("");
@@ -175,6 +190,7 @@ public final class DeepResearchService implements AutoCloseable {
             int numLearnings,
             int numFollowUpQuestions
     ) {
+        // Firecrawl 返回的 Markdown 可能很长，先按单篇内容做截断。
         List<String> contents = searchItems.stream()
                 .map(SearchItem::markdown)
                 .filter(value -> value != null && !value.isBlank())
@@ -183,6 +199,7 @@ public final class DeepResearchService implements AutoCloseable {
 
         System.out.printf("搜索完成：%s，抓到 %d 条 Markdown 内容%n", query, contents.size());
 
+        // 本步骤只做“提炼”，不直接写报告；这样 learnings 可以继续喂给下一轮搜索。
         String prompt = """
                 Given the following contents from a SERP search for query "%s",
                 generate learnings and follow-up questions.
@@ -211,6 +228,7 @@ public final class DeepResearchService implements AutoCloseable {
     }
 
     public String writeFinalReport(String prompt, List<String> learnings, List<String> visitedUrls) {
+        // 报告生成放在最后一次性完成，避免早期不完整结论污染最终结构。
         String userPrompt = """
                 Given the following prompt from the user, write a final report in Markdown using the learnings from research.
                 Make it detailed, organized, and include all useful learnings.
@@ -232,6 +250,7 @@ public final class DeepResearchService implements AutoCloseable {
     }
 
     public String writeFinalAnswer(String prompt, List<String> learnings) {
+        // answer 模式适合事实问答或选择题，只保留非常短的最终答案。
         String userPrompt = """
                 Given the following prompt from the user, write a final answer using the learnings from research.
                 Keep it concise. If the prompt asks for a format, follow that format.
@@ -251,6 +270,7 @@ public final class DeepResearchService implements AutoCloseable {
     }
 
     private String systemPrompt() {
+        // system prompt 定义研究员角色，并把当前时间传给模型，减少时效性问题。
         return """
                 You are an expert researcher. Today is %s.
                 Be accurate, organized, proactive, and detailed.
@@ -264,7 +284,7 @@ public final class DeepResearchService implements AutoCloseable {
             return value;
         }
 
-        // 为了保持复刻版轻量，这里用字符数近似 token 预算；生产版可以换成 tokenizer。
+        // 为了保持实现轻量，这里用字符数近似 token 预算；生产版可以换成 tokenizer。
         return value.substring(0, maxChars);
     }
 
@@ -282,6 +302,7 @@ public final class DeepResearchService implements AutoCloseable {
     }
 
     private static List<String> unique(List<String> values) {
+        // LinkedHashSet 既去重，也保留首次出现顺序，最终报告更稳定。
         Set<String> set = new LinkedHashSet<>();
         for (String value : values) {
             if (value != null && !value.isBlank()) {
@@ -292,6 +313,7 @@ public final class DeepResearchService implements AutoCloseable {
     }
 
     private static List<SerpQuery> uniqueSerpQueries(List<SerpQuery> values) {
+        // 搜索 query 去重以 query 文本为准，researchGoal 不参与判重。
         Set<String> seen = new LinkedHashSet<>();
         List<SerpQuery> result = new ArrayList<>();
         for (SerpQuery value : values) {
