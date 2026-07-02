@@ -1,0 +1,90 @@
+package com.example.deepresearch;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * LLM 输出经常带 ```json 代码块，这里统一做宽松解析。
+ */
+public final class JsonUtils {
+    private static final ObjectMapper MAPPER = new ObjectMapper().registerModule(new JavaTimeModule());
+
+    private JsonUtils() {
+    }
+
+    public static ObjectMapper mapper() {
+        return MAPPER;
+    }
+
+    public static JsonNode parseObjectFromText(String text) {
+        String json = extractFirstObject(text);
+        try {
+            return MAPPER.readTree(json);
+        } catch (Exception e) {
+            throw new IllegalArgumentException("无法从 LLM 输出中解析 JSON：" + text, e);
+        }
+    }
+
+    public static List<String> stringArray(JsonNode node) {
+        List<String> values = new ArrayList<>();
+        if (!node.isArray()) {
+            return values;
+        }
+        for (JsonNode item : node) {
+            String value = item.asText("");
+            if (!value.isBlank()) {
+                values.add(value);
+            }
+        }
+        return values;
+    }
+
+    private static String extractFirstObject(String text) {
+        String cleaned = text == null ? "" : text.trim();
+        if (cleaned.startsWith("```")) {
+            cleaned = cleaned.replaceFirst("^```[a-zA-Z]*\\s*", "");
+            cleaned = cleaned.replaceFirst("\\s*```$", "");
+        }
+
+        int start = cleaned.indexOf('{');
+        if (start < 0) {
+            throw new IllegalArgumentException("没有找到 JSON 对象：" + text);
+        }
+
+        boolean inString = false;
+        boolean escaped = false;
+        int depth = 0;
+        for (int i = start; i < cleaned.length(); i++) {
+            char c = cleaned.charAt(i);
+            if (escaped) {
+                escaped = false;
+                continue;
+            }
+            if (c == '\\') {
+                escaped = true;
+                continue;
+            }
+            if (c == '"') {
+                inString = !inString;
+                continue;
+            }
+            if (inString) {
+                continue;
+            }
+            if (c == '{') {
+                depth++;
+            } else if (c == '}') {
+                depth--;
+                if (depth == 0) {
+                    return cleaned.substring(start, i + 1);
+                }
+            }
+        }
+
+        throw new IllegalArgumentException("JSON 对象括号不完整：" + text);
+    }
+}
